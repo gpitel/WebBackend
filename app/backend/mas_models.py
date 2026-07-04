@@ -400,6 +400,12 @@ class WiringTechnology(Enum):
     Wound = "Wound"
 
 
+class ShieldingType(Enum):
+    """Construction of the shield: a continuous foil, or a screen wound from wire"""
+    foil = "foil"
+    wound = "wound"
+
+
 class ShieldingRequirement(BaseModel):
     class Config:
         use_enum_values = True
@@ -444,6 +450,17 @@ class ShieldingRequirement(BaseModel):
     thickness: Optional[float] = None
     """Thickness of the shield, in m"""
 
+    type: Optional[ShieldingType] = None
+    """Construction of the shield: a continuous foil (near-complete coverage, must stay much
+    thinner than a skin depth to limit eddy loss), or a screen wound from wire like a
+    winding layer (runs on standard winding equipment, lower eddy loss, partial coverage)
+    """
+
+    wire: Optional[str] = None
+    """Name of the wire the screen is wound from, when the shield type is wound. The shield
+    layer thickness follows the wire outer diameter
+    """
+
     @staticmethod
     def from_dict(obj: Any) -> 'ShieldingRequirement':
         assert isinstance(obj, dict)
@@ -456,7 +473,9 @@ class ShieldingRequirement(BaseModel):
         name = from_union([from_str, from_none], obj.get("name"))
         terminatedTo = from_union([from_str, from_none], obj.get("terminatedTo"))
         thickness = from_union([from_float, from_none], obj.get("thickness"))
-        return ShieldingRequirement(betweenWindings, connection, coverage, interfaces, margin, material, name, terminatedTo, thickness)
+        type = from_union([ShieldingType, from_none], obj.get("type"))
+        wire = from_union([from_str, from_none], obj.get("wire"))
+        return ShieldingRequirement(betweenWindings, connection, coverage, interfaces, margin, material, name, terminatedTo, thickness, type, wire)
 
     def to_dict(self) -> dict:
         result: dict = {}
@@ -477,6 +496,10 @@ class ShieldingRequirement(BaseModel):
             result["terminatedTo"] = from_union([from_str, from_none], self.terminatedTo)
         if self.thickness is not None:
             result["thickness"] = from_union([to_float, from_none], self.thickness)
+        if self.type is not None:
+            result["type"] = from_union([lambda x: to_enum(ShieldingType, x), from_none], self.type)
+        if self.wire is not None:
+            result["wire"] = from_union([from_str, from_none], self.wire)
         return result
 
 
