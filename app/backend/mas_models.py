@@ -400,6 +400,86 @@ class WiringTechnology(Enum):
     Wound = "Wound"
 
 
+class ShieldingRequirement(BaseModel):
+    class Config:
+        use_enum_values = True
+
+    """Data describing an electrostatic shield that must be placed between two windings"""
+    betweenWindings: List[str]
+    """Names of the two windings between which the shield must be placed. The shield is
+    inserted at every interface where sections of these two windings are adjacent
+    """
+
+    connection: Optional[Any] = None
+    """ConnectionElement describing how the shield termination is connected. A shield
+    terminates at one point only (the other end is left unconnected to avoid a shorted
+    turn), so unlike windings there is a single connection instead of a start-finish pair.
+    Typed Any because ConnectionElement is defined later in this generated module.
+    """
+
+    coverage: Optional[float] = None
+    """Proportion of the winding window breadth covered by the shield, from 0 to 1"""
+
+    interfaces: Optional[List[int]] = None
+    """Zero-based ordinals of the insulation interfaces of the wound coil (counted in winding
+    order, wrap-around interface last) at which the shield must be placed. If absent, the
+    shield is placed at every interface where the two windings are adjacent
+    """
+
+    margin: Optional[List[float]] = None
+    """Distances at the extremes of the winding window kept clear by the shield, in m.
+    Two-element array, from 'inner or top' to 'outer or bottom', like section margins.
+    Takes precedence over coverage
+    """
+
+    material: Optional[str] = None
+    """Material of the shield, by default copper"""
+
+    name: Optional[str] = None
+    """A label that identifies this shield"""
+
+    terminatedTo: Optional[str] = None
+    """Name of the winding whose quiet node the shield single-ended termination is connected to"""
+
+    thickness: Optional[float] = None
+    """Thickness of the shield, in m"""
+
+    @staticmethod
+    def from_dict(obj: Any) -> 'ShieldingRequirement':
+        assert isinstance(obj, dict)
+        betweenWindings = from_list(from_str, obj.get("betweenWindings"))
+        connection = from_union([ConnectionElement.from_dict, from_none], obj.get("connection"))
+        coverage = from_union([from_float, from_none], obj.get("coverage"))
+        interfaces = from_union([lambda x: from_list(from_int, x), from_none], obj.get("interfaces"))
+        margin = from_union([lambda x: from_list(from_float, x), from_none], obj.get("margin"))
+        material = from_union([from_str, from_none], obj.get("material"))
+        name = from_union([from_str, from_none], obj.get("name"))
+        terminatedTo = from_union([from_str, from_none], obj.get("terminatedTo"))
+        thickness = from_union([from_float, from_none], obj.get("thickness"))
+        return ShieldingRequirement(betweenWindings, connection, coverage, interfaces, margin, material, name, terminatedTo, thickness)
+
+    def to_dict(self) -> dict:
+        result: dict = {}
+        result["betweenWindings"] = from_list(from_str, self.betweenWindings)
+        if self.connection is not None:
+            result["connection"] = from_union([lambda x: to_class(ConnectionElement, x), from_none], self.connection)
+        if self.coverage is not None:
+            result["coverage"] = from_union([to_float, from_none], self.coverage)
+        if self.interfaces is not None:
+            result["interfaces"] = from_union([lambda x: from_list(from_int, x), from_none], self.interfaces)
+        if self.margin is not None:
+            result["margin"] = from_union([lambda x: from_list(to_float, x), from_none], self.margin)
+        if self.material is not None:
+            result["material"] = from_union([from_str, from_none], self.material)
+        if self.name is not None:
+            result["name"] = from_union([from_str, from_none], self.name)
+        if self.terminatedTo is not None:
+            result["terminatedTo"] = from_union([from_str, from_none], self.terminatedTo)
+        if self.thickness is not None:
+            result["thickness"] = from_union([to_float, from_none], self.thickness)
+        return result
+
+
 class DesignRequirements(BaseModel):
     class Config:  
         use_enum_values = True
