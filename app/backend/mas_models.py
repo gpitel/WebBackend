@@ -411,8 +411,8 @@ class ShieldingRequirement(BaseModel):
         use_enum_values = True
 
     """Data describing an electrostatic shield that must be placed between two windings"""
-    betweenWindings: List[int]
-    """Indexes of the two windings between which the shield must be placed (0-based). The shield is
+    betweenWindings: List[str]
+    """Names of the two windings between which the shield must be placed. The shield is
     inserted at every interface where sections of these two windings are adjacent
     """
 
@@ -444,8 +444,8 @@ class ShieldingRequirement(BaseModel):
     name: Optional[str] = None
     """A label that identifies this shield"""
 
-    terminatedTo: Optional[int] = None
-    """Index of the winding whose quiet node the shield single-ended termination is connected to (0-based)"""
+    terminatedTo: Optional[str] = None
+    """Name of the winding whose quiet node the shield single-ended termination is connected to"""
 
     thickness: Optional[float] = None
     """Thickness of the shield, in m"""
@@ -464,14 +464,14 @@ class ShieldingRequirement(BaseModel):
     @staticmethod
     def from_dict(obj: Any) -> 'ShieldingRequirement':
         assert isinstance(obj, dict)
-        betweenWindings = from_list(from_int, obj.get("betweenWindings"))
+        betweenWindings = from_list(from_str, obj.get("betweenWindings"))
         connection = from_union([ConnectionElement.from_dict, from_none], obj.get("connection"))
         coverage = from_union([from_float, from_none], obj.get("coverage"))
         interfaces = from_union([lambda x: from_list(from_int, x), from_none], obj.get("interfaces"))
         margin = from_union([lambda x: from_list(from_float, x), from_none], obj.get("margin"))
         material = from_union([from_str, from_none], obj.get("material"))
         name = from_union([from_str, from_none], obj.get("name"))
-        terminatedTo = from_union([from_int, from_none], obj.get("terminatedTo"))
+        terminatedTo = from_union([from_str, from_none], obj.get("terminatedTo"))
         thickness = from_union([from_float, from_none], obj.get("thickness"))
         type = from_union([ShieldingType, from_none], obj.get("type"))
         wire = from_union([from_str, from_none], obj.get("wire"))
@@ -479,7 +479,7 @@ class ShieldingRequirement(BaseModel):
 
     def to_dict(self) -> dict:
         result: dict = {}
-        result["betweenWindings"] = from_list(from_int, self.betweenWindings)
+        result["betweenWindings"] = from_list(from_str, self.betweenWindings)
         if self.connection is not None:
             result["connection"] = from_union([lambda x: to_class(ConnectionElement, x), from_none], self.connection)
         if self.coverage is not None:
@@ -493,7 +493,7 @@ class ShieldingRequirement(BaseModel):
         if self.name is not None:
             result["name"] = from_union([from_str, from_none], self.name)
         if self.terminatedTo is not None:
-            result["terminatedTo"] = from_union([from_int, from_none], self.terminatedTo)
+            result["terminatedTo"] = from_union([from_str, from_none], self.terminatedTo)
         if self.thickness is not None:
             result["thickness"] = from_union([to_float, from_none], self.thickness)
         if self.type is not None:
