@@ -351,8 +351,11 @@ async def plot_core_and_fields(request: Request):
     plot = None
 
     try:
+        # Queue ONCE and keep waiting on the same task. Re-queueing per retry
+        # (the old code) capped every attempt at 10 s, so a field solve that
+        # needs ~38 s timed out forever while duplicates piled onto the worker.
+        result = task_plot_core_and_fields.delay(data, temp_folder)
         for retry in range(number_retries):
-            result = task_plot_core_and_fields.delay(data, temp_folder)
             try:
                 plot = result.get(timeout=10)
             except celery.exceptions.TimeoutError:
