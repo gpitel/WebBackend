@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Request, HTTPException, BackgroundTasks
+from fastapi import FastAPI, Request, HTTPException, BackgroundTasks, Depends
 from app.backend.models import BugReportsTable, TelemetryTable
 from app.backend.models import BugReport
 from app.backend.mas_models import CoreShape
@@ -38,7 +38,8 @@ use_celery = ast.literal_eval(os.getenv('USE_CELERY', "True"))
 use_db = "OM_DB_ADDRESS" in os.environ
 
 
-from app.backend.accounts.routers import auth_router, designs_router, inventory_router, me_router, orgs_router, shares_router
+from app.backend.accounts.ratelimit import limit
+from app.backend.accounts.routers import auth_router, catalog_router, designs_router, inventory_router, me_router, orgs_router, shares_router
 
 app = FastAPI()
 
@@ -57,6 +58,7 @@ async def reject_oversized_bodies(request: Request, call_next):
 
 
 app.include_router(auth_router)
+app.include_router(catalog_router)
 app.include_router(designs_router)
 app.include_router(inventory_router)
 app.include_router(me_router)
@@ -85,7 +87,19 @@ def read_root():
     return {"Hello": "World"}
 
 
-@app.post("/report_bug", include_in_schema=False)
+# Anonymous write endpoints, limited per client IP (ABT #3490). Sized so a real
+# user never meets them, even several people behind one office NAT:
+# - a person files a bug report rarely: 10 per hour per IP;
+# - telemetry is not sent on a timer: the web app posts one event per user
+#   action (wizard submit/review, reaching a report page, each export, leaving
+#   the builder), i.e. a few per minute at the very most. 60 per minute and
+#   1000 per hour per IP leave an order of magnitude of headroom.
+REPORT_BUG_LIMIT = limit("report_bug", 10, 3600)
+TELEMETRY_MINUTE_LIMIT = limit("telemetry_minute", 60, 60)
+TELEMETRY_HOUR_LIMIT = limit("telemetry_hour", 1000, 3600)
+
+
+@app.post("/report_bug", include_in_schema=False, dependencies=[Depends(REPORT_BUG_LIMIT)])
 def report_bug(data: BugReport):
     data = data.dict()
 
@@ -265,13 +279,34 @@ def insert_telemetry_background(data, environment):
         mas_version=data.get('mas_version'),
         result_count=data.get('result_count'),
         error_message=data.get('error_message'),
+        error_code=data.get('error_code'),
     )
 
 
-@app.post("/telemetry", include_in_schema=False)
+# What failed, as a fixed code the web sends with a failure event (ABT #3504). Queries group on this, never on
+# error_message, which is the engine's text for people and may change wording. A new kind of failure gets a new
+# code here and in WebSharedComponents/assets/js/telemetry.js (TELEMETRY_ERROR_CODES).
+TELEMETRY_ERROR_CODES = frozenset({
+    'ADVISER_NO_CANDIDATES',      # an adviser ran and proposed nothing (result_count 0)
+    'ADVISER_FAILED',             # an adviser threw
+    'WIZARD_RUN_FAILED',          # a wizard's Analytical / Simulated / Design Magnetic ended in an engine exception
+    'BUILDER_SIMULATION_FAILED',  # the Magnetic Builder / bench simulation was rejected by the engine
+    'BUILDER_WIND_FAILED',        # the Magnetic Builder / bench wind was rejected by the engine
+})
+TELEMETRY_ERROR_MESSAGE_MAX = 2000
+
+
+@app.post("/telemetry", include_in_schema=False,
+          dependencies=[Depends(TELEMETRY_MINUTE_LIMIT), Depends(TELEMETRY_HOUR_LIMIT)])
 async def telemetry(request: Request, background_tasks: BackgroundTasks):
+    data = await request.json()
+    code = data.get('error_code')
+    if code is not None and code not in TELEMETRY_ERROR_CODES:
+        raise HTTPException(status_code=422, detail=f"Unknown telemetry error_code '{code}'")
+    message = data.get('error_message')
+    if message is not None:
+        data['error_message'] = str(message)[:TELEMETRY_ERROR_MESSAGE_MAX]
     if use_db:
-        data = await request.json()
         # The frontend build declares its environment (VITE_ENV). Trust it when
         # valid; otherwise fall back to the backend's own OM_ENV. Defaults to
         # production only as a last resort so untagged rows never masquerade as

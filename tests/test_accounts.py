@@ -60,8 +60,11 @@ def account(client):
     password = "pytest-password-1"
     response = client.post("/auth/register", json={"email": email, "password": password})
     assert response.status_code == 200, response.text
-    yield {"email": email, "password": password, "user": response.json()}
-    client.request("DELETE", "/me", json={"password": password})
+    created = {"email": email, "password": password, "user": response.json()}
+    yield created
+    # a test may change the password (reset); delete with the current one
+    client.post("/auth/login", json={"email": email, "password": created["password"]})
+    client.request("DELETE", "/me", json={"password": created["password"]})
 
 
 def test_register_login_logout_me(client):
@@ -281,3 +284,55 @@ def test_password_reset_without_smtp_is_503(client):
         pytest.skip("SMTP is configured in this environment")
     response = client.post("/auth/request_password_reset", json={"email": "whoever@example.com"})
     assert response.status_code == 503
+
+
+def test_password_reset_signs_out_every_session(client, account):
+    """A reset proves only control of the mailbox: every existing session
+    (including one an attacker stole) must die with it (ABT #3488)."""
+    from app.backend.accounts.db import get_session_factory
+    from app.backend.accounts.models import User
+    from app.backend.accounts.routers.auth import RESET_TOKEN_LIFETIME, _issue_email_token
+
+    stolen = TestClient(make_app())
+    assert stolen.post("/auth/login", json={"email": account["email"], "password": account["password"]}).status_code == 200
+    assert client.get("/auth/me").status_code == 200
+    assert stolen.get("/auth/me").status_code == 200
+
+    db = get_session_factory()()
+    try:
+        user = db.query(User).filter(User.email == account["email"]).one()
+        token = _issue_email_token(db, user, "reset", RESET_TOKEN_LIFETIME)
+    finally:
+        db.close()
+
+    new_password = "pytest-password-2"
+    anonymous = TestClient(make_app())
+    response = anonymous.post("/auth/reset_password", json={"token": token, "new_password": new_password})
+    assert response.status_code == 200, response.text
+    account["password"] = new_password  # the fixture's teardown deletes with this
+
+    assert client.get("/auth/me").status_code == 401
+    assert stolen.get("/auth/me").status_code == 401
+    assert client.post("/auth/login", json={"email": account["email"], "password": new_password}).status_code == 200
+
+
+def test_design_name_over_500_characters_is_refused(client, account, mas_document):
+    """ABT #3493 follow-up: create and rename refuse a name over 500
+    characters with 422 and the fixed code 'design_name_too_long'; 500 is
+    accepted, and sending the stored name back on a save is not a rename."""
+    too_long = "n" * 501
+    created = client.post("/designs", json={"name": too_long, "mas": mas_document})
+    assert created.status_code == 422, created.text
+    assert created.json()["detail"]["code"] == "design_name_too_long"
+    assert created.json()["detail"]["max_length"] == 500
+
+    design = client.post("/designs", json={"name": "n" * 500, "mas": mas_document})
+    assert design.status_code == 200, design.text
+    design = design.json()
+
+    renamed = client.put(f"/designs/{design['id']}", json={"name": too_long})
+    assert renamed.status_code == 422, renamed.text
+    assert renamed.json()["detail"]["code"] == "design_name_too_long"
+    assert client.get(f"/designs/{design['id']}").json()["name"] == "n" * 500
+
+    assert client.put(f"/designs/{design['id']}", json={"name": "n" * 500}).status_code == 200

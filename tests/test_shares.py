@@ -138,3 +138,121 @@ def test_inventory_share_and_mount(alice, bob):
     assert anonymous.get(f"/share/i/{token}").status_code == 404
     context = bob.get("/inventory/context.json").json()
     assert context["context"] == {} and context["catalogRefs"] == {}
+
+
+def test_org_design_share_follows_the_edit_rule(mas_document):
+    """ABT #3494: POST /designs/{id}/share answered 404 for every org-owned
+    design. It now follows the rule that decides who may edit an org design
+    (designs._get_own_design, write=True): any org role but viewer may share
+    it, a viewer gets 403, a non-member 404."""
+    from app.backend.accounts.routers import orgs_router
+
+    def org_app():
+        app = make_app()
+        app.include_router(orgs_router)
+        return app
+
+    clients = {}
+    for role in ("owner", "member", "viewer", "outsider"):
+        clients[role] = TestClient(org_app())
+        email = f"pytest-share-org-{role}-{uuid.uuid4().hex[:10]}@example.com"
+        response = clients[role].post("/auth/register", json={"email": email, "password": "pytest-password-1"})
+        assert response.status_code == 200, response.text
+        clients[role].email = email
+    owner = clients["owner"]
+    org_id = owner.post("/orgs", json={"name": "Share Org", "slug": f"share-{uuid.uuid4().hex[:8]}"}).json()["id"]
+    try:
+        for role in ("member", "viewer"):
+            invitation = owner.post(f"/orgs/{org_id}/invitations",
+                                    json={"email": clients[role].email, "role": role}).json()
+            assert clients[role].post(f"/orgs/invitations/{invitation['id']}/accept").status_code == 200
+
+        design = owner.post(f"/designs?org={org_id}", json={"name": "Org trafo", "mas": mas_document}).json()
+
+        link = clients["member"].post(f"/designs/{design['id']}/share", json={})
+        assert link.status_code == 200, link.text
+        assert link.json()["design_name"] == "Org trafo"
+        shared = TestClient(make_app()).get(f"/share/d/{link.json()['token']}")
+        assert shared.status_code == 200, shared.text
+        assert shared.json()["mas"] == mas_document
+
+        assert clients["viewer"].post(f"/designs/{design['id']}/share", json={}).status_code == 403
+        assert clients["outsider"].post(f"/designs/{design['id']}/share", json={}).status_code == 404
+    finally:
+        owner.delete(f"/orgs/{org_id}")
+        for client in clients.values():
+            client.request("DELETE", "/me", json={"password": "pytest-password-1"})
+
+
+def test_org_share_links_revoked_by_admins_and_on_leaving(mas_document):
+    """The owner and admins of an org may revoke any share link on an org
+    design (viewers 403, outsiders 404, a link on a personal design stays
+    out of their reach). A person's links on the org's designs are revoked
+    when they leave the org or are removed from it; their links on personal
+    designs stay live."""
+    from app.backend.accounts.routers import orgs_router
+
+    def org_app():
+        app = make_app()
+        app.include_router(orgs_router)
+        return app
+
+    roles = ("owner", "admin", "member", "leaver", "viewer", "outsider")
+    clients = {}
+    for role in roles:
+        clients[role] = TestClient(org_app())
+        email = f"pytest-revoke-{role}-{uuid.uuid4().hex[:10]}@example.com"
+        response = clients[role].post("/auth/register", json={"email": email, "password": "pytest-password-1"})
+        assert response.status_code == 200, response.text
+        clients[role].email = email
+    owner = clients["owner"]
+    anonymous = TestClient(make_app())
+    org_id = owner.post("/orgs", json={"name": "Revoke Org", "slug": f"revoke-{uuid.uuid4().hex[:8]}"}).json()["id"]
+    try:
+        for role, org_role in (("admin", "admin"), ("member", "member"), ("leaver", "member"), ("viewer", "viewer")):
+            invitation = owner.post(f"/orgs/{org_id}/invitations",
+                                    json={"email": clients[role].email, "role": org_role}).json()
+            assert clients[role].post(f"/orgs/invitations/{invitation['id']}/accept").status_code == 200
+
+        org_design = owner.post(f"/designs?org={org_id}", json={"name": "Org trafo", "mas": mas_document}).json()
+        member = clients["member"]
+        personal = member.post("/designs", json={"name": "Mine", "mas": mas_document}).json()
+
+        def share(client, design):
+            response = client.post(f"/designs/{design['id']}/share", json={})
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        def is_live(link):
+            return anonymous.get(f"/share/d/{link['token']}").status_code == 200
+
+        first = share(member, org_design)
+        second = share(member, org_design)
+        personal_link = share(member, personal)
+        leaver_link = share(clients["leaver"], org_design)
+
+        # who may revoke a member's link on an org design
+        assert clients["viewer"].delete(f"/shares/{first['id']}").status_code == 403
+        assert clients["outsider"].delete(f"/shares/{first['id']}").status_code == 404
+        assert clients["admin"].delete(f"/shares/{personal_link['id']}").status_code == 404
+        assert clients["admin"].delete(f"/shares/{first['id']}").status_code == 200
+        assert not is_live(first)
+        assert owner.delete(f"/shares/{second['id']}").status_code == 200
+        assert not is_live(second)
+
+        # removed by an admin: their org-design links go, personal ones stay
+        third = share(member, org_design)
+        members = owner.get(f"/orgs/{org_id}/members").json()["members"]
+        member_id = next(m["id"] for m in members if m["email"] == member.email)
+        assert clients["admin"].delete(f"/orgs/{org_id}/members/{member_id}").status_code == 200
+        assert not is_live(third)
+        assert is_live(personal_link)
+
+        # leaving on one's own does the same
+        leaver_id = next(m["id"] for m in members if m["email"] == clients["leaver"].email)
+        assert clients["leaver"].delete(f"/orgs/{org_id}/members/{leaver_id}").status_code == 200
+        assert not is_live(leaver_link)
+    finally:
+        owner.delete(f"/orgs/{org_id}")
+        for client in clients.values():
+            client.request("DELETE", "/me", json={"password": "pytest-password-1"})
